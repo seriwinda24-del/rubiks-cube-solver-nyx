@@ -244,12 +244,45 @@ function h2(cp, ep8, sp) {
   return a > b ? a : b;
 }
 
-// ---- Search (node-count budgets only; never the wall clock) ----
+// ---- Whole-cube rotations (derived from the facelet model; used only via conjugation) ----
+const ROT_X = { cp: [4, 5, 1, 0, 7, 6, 2, 3], co: [1, 2, 1, 2, 2, 1, 2, 1], ep: [8, 5, 9, 1, 11, 7, 10, 3, 4, 6, 2, 0], eo: [0, 1, 0, 1, 0, 1, 0, 1, 0, 0, 0, 0] };
+const ROT_Y = { cp: [3, 0, 1, 2, 7, 4, 5, 6], co: [0, 0, 0, 0, 0, 0, 0, 0], ep: [3, 0, 1, 2, 7, 4, 5, 6, 11, 8, 9, 10], eo: [0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1] };
+function stateKey(s) { return s.cp.join('') + '|' + s.co.join('') + '|' + s.ep.join(',') + '|' + s.eo.join(''); }
+const ROTATIONS = [];
+{
+  const ident = { cp: [0, 1, 2, 3, 4, 5, 6, 7], co: [0, 0, 0, 0, 0, 0, 0, 0], ep: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], eo: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] };
+  const seen = new Set([stateKey(ident)]);
+  const queue = [ident];
+  while (queue.length) {
+    const r = queue.shift();
+    ROTATIONS.push(r);
+    for (const g of [ROT_X, ROT_Y]) {
+      const n = applyMoveToState(r, g);
+      const k = stateKey(n);
+      if (!seen.has(k)) { seen.add(k); queue.push(n); }
+    }
+  }
+  // For each rotation R: Rinv, and the move map conj(m) = R^-1 m R as a single face move.
+  for (const r of ROTATIONS) {
+    r.inv = invertState(r);
+    r.conj = [];
+    for (let m = 0; m < 18; m++) {
+      const c = applyMoveToState(applyMoveToState(r.inv, MOVES[m]), r);
+      let found = -1;
+      for (let k = 0; k < 18; k++) {
+        if (stateKey(c) === stateKey(MOVES[k])) { found = k; break; }
+      }
+      r.conj.push(found);
+    }
+  }
+}
+function conjugateState(s, r) { return applyMoveToState(applyMoveToState(r, s), r.inv); }
+
 let pool = 24000000;
 let capLeft = 0, aborted = false;
 let rootState = null, rootC = null;
 let p2Tries = 0;
-const P2_TRY_CAP = 100, P2_NODE_CAP = 5000;
+const P2_TRY_CAP = 300, P2_NODE_CAP = 15000;
 const p1Path = [], p2Path = [];
 let foundSol = null;
 
@@ -334,7 +367,7 @@ function findTotal(T, cap) {
   capLeft = cap; aborted = false; p2Tries = 0; foundSol = null;
   const rc = rootC;
   const h0 = h1(rc.tw, rc.fl, rc.sl);
-  for (let d1 = h0; d1 <= Math.min(T, 13); d1++) {
+  for (let d1 = h0; d1 <= Math.min(T, 12); d1++) {
     p1Path.length = 0;
     if (dfs1(rc.tw, rc.fl, rc.sl, 0, d1, T, -1)) return foundSol;
     if (aborted) return null;
@@ -353,6 +386,17 @@ function invertMoves(moves) {
     out.push(m - (m % 3) + (2 - (m % 3)));
   }
   return out;
+}
+function tightenFrom(root, curLen, capPerAttempt) {
+  rootState = root; rootC = rootCoords(root);
+  let best = null;
+  let T = curLen - 1;
+  while (T >= 14 && pool > 1000) {
+    const s = findTotal(T, capPerAttempt);
+    if (s && verify(root, s)) { best = s; T = s.length - 1; }
+    else break;
+  }
+  return best;
 }
 function solveCube(root, allotment) {
   rootState = root; rootC = rootCoords(root);
@@ -394,10 +438,24 @@ const worst = cubes.filter(c => c.sol && c.sol.length > 15).sort((a, b) => b.sol
 for (const c of worst) {
   if (pool <= 60000) break;
   const inv = invertState(c.root);
-  const s = solveCube(inv, Math.floor(pool / 4));
+  const s = tightenFrom(inv, c.sol.length, Math.floor(pool / 6));
   if (s) {
     const back = invertMoves(s);
     if (back.length < c.sol.length && verify(c.root, back)) c.sol = back;
+  }
+}
+// Third pass: whole-cube rotations (conjugation) for the worst cubes.
+for (const c of cubes.filter(x => x.sol && x.sol.length > 15).sort((a, b) => b.sol.length - a.sol.length)) {
+  if (pool <= 200000) break;
+  for (let ri = 1; ri < ROTATIONS.length; ri++) {
+    if (pool <= 200000) break;
+    const r = ROTATIONS[ri];
+    const rot = conjugateState(c.root, r);
+    const s = tightenFrom(rot, c.sol.length, Math.max(20000, Math.floor(pool / 24)));
+    if (s) {
+      const back = s.map(m => r.conj[m]);
+      if (back.length < c.sol.length && verify(c.root, back)) c.sol = back;
+    }
   }
 }
 for (const c of cubes) {
